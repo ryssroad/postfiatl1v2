@@ -1297,6 +1297,22 @@ pub(super) fn read_history_checkpoint_state_optional(
     Ok(checkpoint)
 }
 
+fn checkpoint_ordered_history(
+    genesis: &Genesis,
+    genesis_hash_hex: &str,
+    ordered_batches: &[String],
+) -> io::Result<postfiat_storage::OrderedHistoryCommitment> {
+    let mut commitment = postfiat_storage::OrderedHistoryCommitment::genesis(
+        &genesis.chain_id,
+        genesis_hash_hex,
+        genesis.protocol_version,
+    )?;
+    for batch_id in ordered_batches {
+        commitment = commitment.append(batch_id)?;
+    }
+    Ok(commitment)
+}
+
 fn validate_history_checkpoint_state(
     store: &NodeStore,
     checkpoint: &HistoryCheckpointState,
@@ -1340,14 +1356,30 @@ fn validate_history_checkpoint_state(
             "history checkpoint ordered batch prefix length does not match pruned height",
         ));
     }
-    let expected_state_root = replicated_state_root(
-        &genesis,
-        &checkpoint.governance,
-        &checkpoint.ledger,
-        &checkpoint.ordered_batches,
-        &checkpoint.shielded,
-        &checkpoint.bridge,
-    )?;
+    let activation =
+        effective_storage_commitment_activation_height(&genesis, &checkpoint.governance);
+    let use_v2 = activation.is_some_and(|height| checkpoint.pruned_up_to_height >= height);
+    let expected_state_root = if use_v2 {
+        let commitment =
+            checkpoint_ordered_history(&genesis, &genesis_hash_hex, &checkpoint.ordered_batches)?;
+        replicated_state_root_v2(
+            &genesis,
+            &checkpoint.governance,
+            &checkpoint.ledger,
+            &commitment,
+            &checkpoint.shielded,
+            &checkpoint.bridge,
+        )?
+    } else {
+        replicated_state_root(
+            &genesis,
+            &checkpoint.governance,
+            &checkpoint.ledger,
+            &checkpoint.ordered_batches,
+            &checkpoint.shielded,
+            &checkpoint.bridge,
+        )?
+    };
     if checkpoint.checkpoint_state_root != expected_state_root {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1716,15 +1748,11 @@ fn build_history_checkpoint_state_from_sources(
     let mut ordered_history = if effective_storage_commitment_activation_height(&genesis, &governance)
         .is_some()
     {
-        let mut commitment = postfiat_storage::OrderedHistoryCommitment::genesis(
-            &genesis.chain_id,
+        Some(checkpoint_ordered_history(
+            &genesis,
             &genesis_hash_hex,
-            genesis.protocol_version,
-        )?;
-        for batch_id in &ordered_batches {
-            commitment = commitment.append(batch_id)?;
-        }
-        Some(commitment)
+            &ordered_batches,
+        )?)
     } else {
         None
     };
@@ -1833,15 +1861,11 @@ fn build_history_checkpoint_state_from_sources(
         if ordered_history.is_none()
             && effective_storage_commitment_activation_height(&genesis, &governance).is_some()
         {
-            let mut commitment = postfiat_storage::OrderedHistoryCommitment::genesis(
-                &genesis.chain_id,
+            ordered_history = Some(checkpoint_ordered_history(
+                &genesis,
                 &genesis_hash_hex,
-                genesis.protocol_version,
-            )?;
-            for batch_id in &ordered_batches {
-                commitment = commitment.append(batch_id)?;
-            }
-            ordered_history = Some(commitment);
+                &ordered_batches,
+            )?);
         } else if let Some(commitment) = ordered_history.as_mut() {
             *commitment = commitment.append(&block.header.batch_id)?;
         }
