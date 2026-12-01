@@ -226,6 +226,23 @@ Current checkpoint behavior:
 - the target height is older than all configured retention windows;
 - no active release gate depends on the evidence being pruned.
 
+## Regression test for checkpoints across storage activation
+
+From the repository root, with Cargo and the pinned Rust toolchain installed,
+run the single-validator test on Linux or macOS:
+
+```bash
+cargo test --locked -p postfiat-node --lib tests::replicated_state_activation::history_checkpoint_reads_across_storage_activation -- --exact
+```
+
+The test starts a fresh chain with storage activation at height 2, commits
+three transfers, and verifies its tip. It prunes through height 1 and then
+height 2, reopens the retained history after each prune, and checks the block
+count, tip hash, and state root. On the base revision
+`33528b47da9a8c0c2e22efc117ee29210ef80a15`, adding this test alone yields
+`prune at height 2: history checkpoint state root mismatch`. This covers
+[issue #320, point 3](https://github.com/postfiatorg/postfiatl1v2/issues/320).
+
 ## RPC Surface
 
 Public RPC should expose the history posture:

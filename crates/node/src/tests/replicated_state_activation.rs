@@ -1098,6 +1098,68 @@ fn ordered_history_v2_shadow_stays_exact_then_activation_stops_legacy_appends() 
 }
 
 #[test]
+fn history_checkpoint_reads_across_storage_activation() {
+    let data_dir = unique_test_dir("postfiat-checkpoint-storage-activation");
+    let mut genesis = Genesis::new_with_validator_count("postfiat-checkpoint-activation", 1);
+    genesis.ordered_history_v2_activation_height = Some(2);
+    lifecycle_queries::init_with_genesis(data_dir.clone(), "validator-0".into(), genesis)
+        .expect("initialize a single validator");
+
+    for height in 1..=3 {
+        let batch_file = data_dir.join(format!("transfer-{height}.json"));
+        create_transfer_batch(BatchTransferOptions {
+            data_dir: data_dir.clone(),
+            key_file: None,
+            to: "pfhistoryprune1000000000000000000000".into(),
+            amount: ACCOUNT_RESERVE + height,
+            batch_file: batch_file.clone(),
+        })
+        .expect("create transfer");
+        let receipts = apply_batch(ApplyBatchOptions {
+            data_dir: data_dir.clone(),
+            batch_file,
+            certificate_file: None,
+        })
+        .expect("commit transfer");
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].accepted);
+    }
+
+    let verify = || verify_blocks(NodeOptions { data_dir: data_dir.clone() });
+    let full = verify().expect("verify unpruned history");
+    assert!(full.verified);
+    assert_eq!(full.block_count, 3);
+    // Advance the checkpoint one block at a time, keeping the tip fixed.
+    for height in [1, 2] {
+        let proof = data_dir.join(format!("handoff-{height}.json"));
+        create_history_archive_handoff(HistoryArchiveHandoffCreateOptions {
+            data_dir: data_dir.clone(),
+            from_height: height,
+            to_height: height,
+            archive_uri: None,
+            output_file: proof.clone(),
+            overwrite: false,
+        })
+        .expect("archive the next block");
+        let mut options = HistoryOptions::with_defaults(data_dir.clone());
+        options.retain_recent_blocks = 1;
+        options.minimum_replay_window_blocks = 0;
+        options.prune_up_to_height = Some(height);
+        options.archive_handoff_file = Some(proof);
+        let prune = history_prune(options)
+            .unwrap_or_else(|error| panic!("prune at height {height}: {error}"));
+        assert!(prune.pruned);
+        assert_eq!(prune.checkpoint.pruned_up_to_height, height);
+        let reopened = verify().expect("verify retained history from disk");
+        assert!(reopened.verified);
+        assert_eq!(reopened.block_count, full.block_count - height as usize);
+        assert_eq!(reopened.tip_hash, full.tip_hash);
+        assert_eq!(reopened.state_root, full.state_root);
+    }
+    std::fs::remove_dir_all(data_dir).expect("remove test chain");
+}
+
+#[test]
 fn ordered_history_v2_state_root_is_domain_bound_and_activation_gated() {
     let data_dir = unique_test_dir("postfiat-ordered-history-v2-state-root");
     init(InitOptions {
